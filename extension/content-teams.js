@@ -54,6 +54,14 @@ function teams() {
   let meetingStartTimestamp = new Date().toISOString()
   let meetingTitle = document.title
 
+  // Whether to hide the on-screen captions panel (same global setting Google Meet honours). Capture is
+  // unaffected — the panel stays in the render tree, so the transcript still records and downloads in full.
+  let hideCaptions = false
+  chrome.storage.sync.get(["hideCaptions"], function (resultSyncUntyped) {
+    const resultSync = /** @type {ResultSync} */ (resultSyncUntyped)
+    hideCaptions = resultSync.hideCaptions ? true : false
+  })
+
   // Capture invalid transcript and chatMessages DOM element error for the first time and silence for the rest of the meeting to prevent notification noise
   let isTranscriptDomErrorCaptured = false
   let isChatMessagesDomErrorCaptured = false
@@ -143,10 +151,11 @@ function teams() {
         }
       })
 
-      waitForElement(`.f419p8h`).then((element) => {
-        // Reduce the height from 43% to 20%
-        element?.setAttribute("style", "height:20%")
-      })
+      // Hide the live captions panel (if the user enabled "hide captions"), so it doesn't cover the
+      // shared screen / presentation — mirrors the Google Meet behaviour. Old code targeted `.f419p8h`,
+      // a Griffel (Fluent UI v9) atomic utility class shared by hundreds of elements, so querySelector
+      // grabbed the wrong node; we target the stable data-tid via a stylesheet that survives re-renders.
+      applyCaptionHiding()
 
       // **** REGISTER TRANSCRIPT LISTENER **** //
       /** @type {MutationObserver} */
@@ -158,8 +167,7 @@ function teams() {
         const transcriptTargetNode = element
 
         if (transcriptTargetNode) {
-          // Attempt to dim down the transcript
-          transcriptTargetNode.setAttribute("style", "opacity:0.2")
+          // Visibility is handled by applyCaptionHiding() on the panel wrapper, gated on the hideCaptions setting.
 
           console.log(`Registering mutation observer on [data-tid="closed-caption-v2-virtual-list-content"]`)
 
@@ -378,6 +386,38 @@ function teams() {
     }, 3000)
   }
 
+
+  /**
+   * @description Hides the on-screen live captions panel when the user enabled "hide captions",
+   * so the shared screen / presentation gets the full stage — the Teams equivalent of Google Meet's
+   * applyCaptionVisibility(). Teams lays captions out as a static flex sibling of the video, so simply
+   * dimming them would leave the panel reserving ~25vh of layout. We therefore pull the panel out of
+   * flow (position:absolute) — handing its space to the stage, exactly how Meet overlays its captions —
+   * and set opacity:0 to hide it. A real render height is kept (not collapsed) so the virtual caption
+   * list still renders rows and the MutationObserver keeps capturing; opacity/position don't affect the
+   * DOM text the observer reads. Injected once as a stylesheet (!important) so it survives Teams re-renders.
+   * ponytail: targets the stable `closed-caption-renderer-wrapper` data-tid; if Teams renames it, only this string changes.
+   */
+  function applyCaptionHiding() {
+    if (!hideCaptions || document.getElementById("transcriptonic-teams-caption-style")) {
+      return
+    }
+    const style = document.createElement("style")
+    style.id = "transcriptonic-teams-caption-style"
+    style.textContent = `
+      [data-tid="closed-caption-renderer-wrapper"] {
+        position: absolute !important;
+        bottom: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        height: 20vh !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
+        z-index: -1 !important;
+      }
+    `
+    document.head.appendChild(style)
+  }
 
   /**
    * @description Grabs updated meeting title, if available
